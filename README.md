@@ -2,9 +2,15 @@
 
 Модуль `ngx_http_idgen_module` предоставляет генерацию ULID, UUIDv4 и UUIDv7 на основе стандартного `request_id` nginx.
 
-Модуль разработан с учетом практик хранения логов в ClickHouse. Первоначально предполагалось реализовать только UUIDv7, ~~поскольку он позволяет эффективно задействовать индексы пропуска данных типа~~ [MinMax](https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree#minmax). В процессе разработки для тестирования была добавлена поддержка UUIDv4, а позже в документации ClickHouse была обнаружена информация о [ULID](https://clickhouse.com/docs/sql-reference/functions/ulid-functions).
+Модуль разработан с учетом практик хранения логов в ClickHouse. Первоначально предполагалось реализовать только UUIDv7, поскольку он позволяет эффективно задействовать индексы пропуска данных типа [MinMax](https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree#minmax). В процессе разработки для тестирования была добавлена поддержка UUIDv4, а позже в документации ClickHouse была обнаружена информация о [ULID](https://clickhouse.com/docs/sql-reference/functions/ulid-functions).
 
-Таким образом, при использовании ClickHouse для хранения логов с временной партицией, применение MinMax-индекса по полям ULID ~~или UUIDv7~~ обеспечит высокую эффективность поиска по id.
+Таким образом, при использовании ClickHouse для хранения логов с временной партицией, применение MinMax-индекса по полям ULID или UUIDv7 обеспечит высокую эффективность поиска по id.
+
+Как оказалось, MinMax в ClickHouse работает коряво с форматом UUID, поэтому для получения преимуществ придется использовать текстовые форматы полей (как для ULID так и для UUIDv7)
+
+> Due to historical reasons, UUIDs are sorted by their second half.
+
+https://clickhouse.com/docs/sql-reference/data-types/uuid
 
 ## Преимущества идентификаторов
 
