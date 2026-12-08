@@ -1,5 +1,8 @@
 # Модуль ngx_http_idgen_module
 
+[![ci](https://github.com/ivmaks/ngx_http_idgen_module/actions/workflows/ci.yml/badge.svg)](https://github.com/ivmaks/ngx_http_idgen_module/actions/workflows/ci.yml)
+[![ghcr](https://img.shields.io/badge/container-ghcr.io-2496ed?logo=docker&logoColor=white)](https://github.com/ivmaks/ngx_http_idgen_module/pkgs/container/ngx_http_idgen_module)
+
 Модуль `ngx_http_idgen_module` предоставляет генерацию ULID, UUIDv4 и UUIDv7 на основе стандартного `request_id` nginx.
 
 Модуль разработан с учетом практик хранения логов в ClickHouse. Первоначально предполагалось реализовать только UUIDv7, поскольку он позволяет эффективно задействовать индексы пропуска данных типа [MinMax](https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree#minmax). В процессе разработки для тестирования была добавлена поддержка UUIDv4, а позже в документации ClickHouse была обнаружена информация о [ULID](https://clickhouse.com/docs/sql-reference/functions/ulid-functions).
@@ -163,12 +166,19 @@ NGINX_VERSION=1.26.3 t/smoke.sh # другая версия nginx
 
 ## Тестовый Docker-образ
 
-В репозитории есть `Dockerfile`: текущая stable-версия nginx, собранная с модулем, и демо-конфигурация, которая отдаёт идентификаторы в заголовках и пишет их в `access_log`.
+Готовый образ публикуется в GitHub Container Registry (workflow `docker-publish`, теги `main`, `latest` и `v*`):
+
+```bash
+docker pull ghcr.io/ivmaks/ngx_http_idgen_module:latest
+docker run --rm -p 8080:80 ghcr.io/ivmaks/ngx_http_idgen_module:latest
+curl -sI http://127.0.0.1:8080/
+```
+
+Собрать локально из репозитория:
 
 ```bash
 docker build -t ngx-http-idgen .
 docker run --rm -p 8080:80 ngx-http-idgen
-curl -sI http://127.0.0.1:8080/
 ```
 
 Ожидаемые заголовки:
@@ -188,6 +198,8 @@ docker build --build-arg NGINX_VERSION=1.31.10 -t ngx-http-idgen .
 
 Образ тестовый: конфигурация демонстрационная и не предназначена для продакшена. CI собирает образ и проверяет заголовки и `access_log` через `t/check_id.py`.
 
+Пакет появляется в разделе **Packages** на главной странице репозитория после первого запуска workflow `docker-publish` (связь задаётся label `org.opencontainers.image.source`). Впервые созданный пакет по умолчанию приватный: если репозиторий публичный и нужен анонимный `docker pull`, включи Public visibility в настройках пакета (профиль/организация → Packages → пакет → Package settings → Change visibility).
+
 ## Требования
 
 * **Nginx**: 1.11.0 или выше
@@ -205,3 +217,4 @@ docker build --build-arg NGINX_VERSION=1.31.10 -t ngx-http-idgen .
 * Добавлены smoke-тесты (`t/`) и CI (`.github/workflows/ci.yml`)
 * Проверена совместимость с nginx 1.30.8 (stable): изменений в используемых API нет, сборка с `-Werror` и все smoke-тесты проходят; CI-матрица расширена до 1.24.0/1.26.3/1.28.0/1.30.8
 * Добавлен `Dockerfile` тестового образа (nginx stable + модуль, демо-конфигурация) и проверка образа в CI
+* Добавлена публикация образа в GitHub Container Registry (`ghcr.io/ivmaks/ngx_http_idgen_module`) и бейджи в README
