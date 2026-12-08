@@ -11,8 +11,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nginx: ['1.24.0', '1.26.3', '1.28.0']
+        nginx: ['1.24.0', '1.26.3', '1.28.0', '1.30.8']
     steps:
       - uses: actions/checkout@v4
       - name: Smoke tests (nginx ${{ matrix.nginx }})
         run: NGINX_VERSION=${{ matrix.nginx }} t/smoke.sh
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t ngx-http-idgen:ci .
+      - name: Run and verify
+        run: |
+          set -euo pipefail
+          docker run -d --name idgen -p 8080:80 ngx-http-idgen:ci
+          trap 'docker logs idgen || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS -D headers.txt -o /dev/null http://127.0.0.1:8080/; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          tr -d '\r' < headers.txt
+
+          {
+            for h in X-ULID X-Request-ID X-UUIDv4 X-UUIDv7; do
+              tr -d '\r' < headers.txt | awk -v h="$h:" '$1 == h { print $2 }'
+            done
+          } > ids.txt
+
+          cat ids.txt
+          python3 t/check_id.py ids.txt
+
+          docker logs idgen | tail -n 1 \
+            | grep -Eq '"[0-9a-f]{32}" "[0-9A-Z]{26}" "[0-9a-f-]{36}" "[0-9a-f-]{36}"'

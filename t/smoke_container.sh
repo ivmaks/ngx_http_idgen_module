@@ -2,7 +2,7 @@
 # Запускается внутри alpine-контейнера; вызывается из t/smoke.sh.
 set -eu
 
-NGINX_VERSION="${NGINX_VERSION:-1.28.0}"
+NGINX_VERSION="${NGINX_VERSION:-1.30.8}"
 PREFIX=/tmp/ngx
 PORT=8180
 

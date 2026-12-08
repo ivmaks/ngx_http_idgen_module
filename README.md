@@ -155,11 +155,38 @@ http {
 Smoke-тесты (сборка nginx + модуля и проверка переменных в контейнере, требуется podman или docker):
 
 ```bash
-t/smoke.sh                      # nginx 1.28.0
+t/smoke.sh                      # nginx 1.30.8 (текущая stable)
 NGINX_VERSION=1.26.3 t/smoke.sh # другая версия nginx
 ```
 
-CI прогоняет smoke-тесты для нескольких версий nginx (`.github/workflows/ci.yml`).
+Локально проверена сборка и работа модуля на nginx 1.24.0, 1.26.3, 1.28.0, 1.30.8 и 1.31.10 (mainline). CI прогоняет smoke-тесты для 1.24.0, 1.26.3, 1.28.0 и 1.30.8 (`.github/workflows/ci.yml`).
+
+## Тестовый Docker-образ
+
+В репозитории есть `Dockerfile`: текущая stable-версия nginx, собранная с модулем, и демо-конфигурация, которая отдаёт идентификаторы в заголовках и пишет их в `access_log`.
+
+```bash
+docker build -t ngx-http-idgen .
+docker run --rm -p 8080:80 ngx-http-idgen
+curl -sI http://127.0.0.1:8080/
+```
+
+Ожидаемые заголовки:
+
+```text
+X-Request-ID: d19e071b371e417829a76a52a87f6e16
+X-ULID: 01M9BN6JDVT6F0E6SQ3S0QGAD7
+X-UUIDv4: d19e071b-371e-4178-a9a7-6a52a87f6e16
+X-UUIDv7: 01a25753-49bb-7178-a9a7-6a52a87f6e16
+```
+
+Версия nginx фиксируется build-arg (по умолчанию `1.30.8`):
+
+```bash
+docker build --build-arg NGINX_VERSION=1.31.10 -t ngx-http-idgen .
+```
+
+Образ тестовый: конфигурация демонстрационная и не предназначена для продакшена. CI собирает образ и проверяет заголовки и `access_log` через `t/check_id.py`.
 
 ## Требования
 
@@ -176,3 +203,5 @@ CI прогоняет smoke-тесты для нескольких версий 
 * Убраны лишние аллокации (`uuid_data` теперь на стеке), объявления приведены к C89-стилю nginx, `ngx_http_idgen_encode_ulid` стал `void`
 * README: уточнены параметры случайности (ULID — 80 бит, UUIDv4 — производная `request_id`) и описана корреляция идентификаторов
 * Добавлены smoke-тесты (`t/`) и CI (`.github/workflows/ci.yml`)
+* Проверена совместимость с nginx 1.30.8 (stable): изменений в используемых API нет, сборка с `-Werror` и все smoke-тесты проходят; CI-матрица расширена до 1.24.0/1.26.3/1.28.0/1.30.8
+* Добавлен `Dockerfile` тестового образа (nginx stable + модуль, демо-конфигурация) и проверка образа в CI

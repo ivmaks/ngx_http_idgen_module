@@ -2,7 +2,7 @@
 # Сборка модуля и smoke-тесты в одноразовом контейнере (podman/docker).
 #
 # Использование:
-#   t/smoke.sh                      # nginx 1.28.0
+#   t/smoke.sh                      # nginx 1.30.8 (текущая stable)
 #   NGINX_VERSION=1.26.3 t/smoke.sh # другая версия nginx
 #
 # Внутри контейнера запускается t/smoke_container.sh, который:
@@ -14,7 +14,7 @@
 #   - валидирует example.nginx.conf.
 set -eu
 
-NGINX_VERSION="${NGINX_VERSION:-1.28.0}"
+NGINX_VERSION="${NGINX_VERSION:-1.30.8}"
 SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 if command -v podman >/dev/null 2>&1; then
