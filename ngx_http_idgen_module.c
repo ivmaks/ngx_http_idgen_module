@@ -9,16 +9,12 @@
 
 #define NGX_HTTP_IDGEN_ULID_LEN    26
 #define NGX_HTTP_IDGEN_UUID_LEN    36
-#define NGX_HTTP_IDGEN_TIMESTAMP_LEN 8
 
 typedef enum {
-    NGX_HTTP_IDGEN_TIMESTAMP_CONNECTION = 0,
-    NGX_HTTP_IDGEN_TIMESTAMP_MSEC
-} ngx_http_idgen_timestamp_e;
-
-typedef struct {
-    ngx_http_idgen_timestamp_e  timestamp_source;
-} ngx_http_idgen_conf_t;
+    NGX_HTTP_IDGEN_VAR_ULID = 0,
+    NGX_HTTP_IDGEN_VAR_UUIDV4,
+    NGX_HTTP_IDGEN_VAR_UUIDV7
+} ngx_http_idgen_var_e;
 
 typedef struct {
     u_char                     *ulid;
@@ -32,8 +28,6 @@ typedef struct {
 static ngx_int_t ngx_http_idgen_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *v, uintptr_t data);
 static ngx_int_t ngx_http_idgen_add_variables(ngx_conf_t *cf);
-static void *ngx_http_idgen_create_conf(ngx_conf_t *cf);
-static char *ngx_http_idgen_merge_conf(ngx_conf_t *cf, void *parent, void *child);
 
 static ngx_int_t ngx_http_idgen_get_request_id(ngx_http_request_t *r,
     ngx_http_idgen_ctx_t *ctx);
@@ -44,7 +38,7 @@ static ngx_int_t ngx_http_idgen_generate_uuidv4(ngx_http_request_t *r,
 static ngx_int_t ngx_http_idgen_generate_uuidv7(ngx_http_request_t *r,
     ngx_http_idgen_ctx_t *ctx);
 
-static ngx_int_t ngx_http_idgen_encode_ulid(u_char *ulid, uint64_t timestamp,
+static void ngx_http_idgen_encode_ulid(u_char *ulid, uint64_t timestamp,
     u_char *random_data);
 static void ngx_http_idgen_format_uuid(u_char *dst, u_char *src);
 
@@ -53,23 +47,19 @@ static ngx_str_t  ngx_http_idgen_ulid_name = ngx_string("request_ulid");
 static ngx_str_t  ngx_http_idgen_uuidv4_name = ngx_string("request_uuidv4");
 static ngx_str_t  ngx_http_idgen_uuidv7_name = ngx_string("request_uuidv7");
 
-/* Перечисление для настройки источника времени */
-static ngx_conf_enum_t ngx_http_idgen_timestamp_source_enum[] = {
-    { ngx_string("connection_time"), NGX_HTTP_IDGEN_TIMESTAMP_CONNECTION },
-    { ngx_string("msec"), NGX_HTTP_IDGEN_TIMESTAMP_MSEC },
-    { ngx_null_string, 0 }
-};
+/*
+ * Индекс переменной request_id; вычисляется на этапе загрузки
+ * конфигурации (см. ngx_http_idgen_add_variables).
+ */
+static ngx_int_t  ngx_http_idgen_request_id_index = NGX_ERROR;
 
+/*
+ * Директива idgen_timestamp_source удалена: она была нерабочей
+ * (ngx_conf_set_enum_slot требовал NGX_CONF_UNSET_UINT) и объявлена
+ * устаревшей. Временная метка всегда берётся из начала запроса.
+ */
 static ngx_command_t ngx_http_idgen_commands[] = {
-
-    { ngx_string("idgen_timestamp_source"),
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
-      ngx_conf_set_enum_slot,
-      NGX_HTTP_LOC_CONF_OFFSET,
-      offsetof(ngx_http_idgen_conf_t, timestamp_source),
-      (void *) ngx_http_idgen_timestamp_source_enum },
-
-      ngx_null_command
+    ngx_null_command
 };
 
 /* Контекст модуля */
@@ -83,8 +73,8 @@ static ngx_http_module_t ngx_http_idgen_module_ctx = {
     NULL,                                  /* создание конфигурации сервера */
     NULL,                                  /* объединение конфигурации сервера */
 
-    ngx_http_idgen_create_conf,            /* создание конфигурации локации */
-    ngx_http_idgen_merge_conf              /* объединение конфигурации локации */
+    NULL,                                  /* создание конфигурации локации */
+    NULL                                   /* объединение конфигурации локации */
 };
 
 /* Определение модуля */
@@ -107,6 +97,7 @@ static ngx_int_t
 ngx_http_idgen_add_variables(ngx_conf_t *cf)
 {
     ngx_http_variable_t  *var;
+    ngx_str_t             request_id_name = ngx_string("request_id");
 
     /* Переменная ULID */
     var = ngx_http_add_variable(cf, &ngx_http_idgen_ulid_name, NGX_HTTP_VAR_CHANGEABLE);
@@ -115,7 +106,7 @@ ngx_http_idgen_add_variables(ngx_conf_t *cf)
     }
 
     var->get_handler = ngx_http_idgen_variable;
-    var->data = 0; /* 0 для ULID */
+    var->data = NGX_HTTP_IDGEN_VAR_ULID;
 
     /* Переменная UUIDv4 */
     var = ngx_http_add_variable(cf, &ngx_http_idgen_uuidv4_name, NGX_HTTP_VAR_CHANGEABLE);
@@ -124,7 +115,7 @@ ngx_http_idgen_add_variables(ngx_conf_t *cf)
     }
 
     var->get_handler = ngx_http_idgen_variable;
-    var->data = 1; /* 1 для UUIDv4 */
+    var->data = NGX_HTTP_IDGEN_VAR_UUIDV4;
 
     /* Переменная UUIDv7 */
     var = ngx_http_add_variable(cf, &ngx_http_idgen_uuidv7_name, NGX_HTTP_VAR_CHANGEABLE);
@@ -133,41 +124,19 @@ ngx_http_idgen_add_variables(ngx_conf_t *cf)
     }
 
     var->get_handler = ngx_http_idgen_variable;
-    var->data = 2; /* 2 для UUIDv7 */
-
-    return NGX_OK;
-}
-
-/* Создание конфигурации */
-static void *
-ngx_http_idgen_create_conf(ngx_conf_t *cf)
-{
-    ngx_http_idgen_conf_t  *conf;
-
-    conf = ngx_pcalloc(cf->pool, sizeof(ngx_http_idgen_conf_t));
-    if (conf == NULL) {
-        return NULL;
-    }
+    var->data = NGX_HTTP_IDGEN_VAR_UUIDV7;
 
     /*
-     * Источник времени по умолчанию - connection_time
+     * Индексируем request_id: значение кэшируется в запросе и потому
+     * совпадает с $request_id, который видят log_format и add_header.
      */
-    conf->timestamp_source = NGX_HTTP_IDGEN_TIMESTAMP_CONNECTION;
+    ngx_http_idgen_request_id_index =
+        ngx_http_get_variable_index(cf, &request_id_name);
+    if (ngx_http_idgen_request_id_index == NGX_ERROR) {
+        return NGX_ERROR;
+    }
 
-    return conf;
-}
-
-/* Объединение конфигурации */
-static char *
-ngx_http_idgen_merge_conf(ngx_conf_t *cf, void *parent, void *child)
-{
-    ngx_http_idgen_conf_t  *prev = parent;
-    ngx_http_idgen_conf_t  *conf = child;
-
-    ngx_conf_merge_uint_value(conf->timestamp_source, prev->timestamp_source,
-                              NGX_HTTP_IDGEN_TIMESTAMP_CONNECTION);
-
-    return NGX_CONF_OK;
+    return NGX_OK;
 }
 
 /* Обработчик переменных */
@@ -190,7 +159,8 @@ ngx_http_idgen_variable(ngx_http_request_t *r, ngx_http_variable_value_t *v,
     }
 
     switch (data) {
-    case 0: /* ULID */
+
+    case NGX_HTTP_IDGEN_VAR_ULID:
         if (ctx->ulid == NULL) {
             rc = ngx_http_idgen_generate_ulid(r, ctx);
             if (rc != NGX_OK) {
@@ -201,7 +171,7 @@ ngx_http_idgen_variable(ngx_http_request_t *r, ngx_http_variable_value_t *v,
         v->len = NGX_HTTP_IDGEN_ULID_LEN;
         break;
 
-    case 1: /* UUIDv4 */
+    case NGX_HTTP_IDGEN_VAR_UUIDV4:
         if (ctx->uuidv4 == NULL) {
             rc = ngx_http_idgen_generate_uuidv4(r, ctx);
             if (rc != NGX_OK) {
@@ -212,7 +182,7 @@ ngx_http_idgen_variable(ngx_http_request_t *r, ngx_http_variable_value_t *v,
         v->len = NGX_HTTP_IDGEN_UUID_LEN;
         break;
 
-    case 2: /* UUIDv7 */
+    case NGX_HTTP_IDGEN_VAR_UUIDV7:
         if (ctx->uuidv7 == NULL) {
             rc = ngx_http_idgen_generate_uuidv7(r, ctx);
             if (rc != NGX_OK) {
@@ -238,45 +208,55 @@ ngx_http_idgen_variable(ngx_http_request_t *r, ngx_http_variable_value_t *v,
 static ngx_int_t
 ngx_http_idgen_get_request_id(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 {
-    ngx_http_variable_value_t  *vv;
-    ngx_uint_t                  i;
-    u_char                     *p;
+    u_char                     buf[16];
+    u_char                    *p;
+    ngx_int_t                  byte;
+    ngx_uint_t                 i, valid;
+    ngx_http_variable_value_t *vv;
 
     if (ctx->request_id_set) {
         return NGX_OK;
     }
 
- 
-    /* Поиск переменной request_id по имени */
-    ngx_str_t request_id_name = ngx_string("request_id");
-    ngx_uint_t key = ngx_hash_key(request_id_name.data, request_id_name.len);
-    
-    vv = ngx_http_get_variable(r, &request_id_name, key);
-    if (vv == NULL || vv->not_found || vv->len != 32) {
-        /* 
-         * Если request_id недоступен или имеет неправильную длину,
-         * используем буфер, заполненный нулями,
-         * используется для наглядности корректности использования request_id
-         */
-        ctx->request_id.data = ngx_pcalloc(r->pool, 16);
-        if (ctx->request_id.data == NULL) {
-            return NGX_ERROR;
-        }
-        ctx->request_id.len = 16;
-        ngx_memzero(ctx->request_id.data, 16);
-    } else {
-        /* Преобразуем шестнадцатеричную строку в бинарные данные */
-        ctx->request_id.data = ngx_pcalloc(r->pool, 16);
-        if (ctx->request_id.data == NULL) {
-            return NGX_ERROR;
-        }
-        
-        ctx->request_id.len = 16;
-        p = ctx->request_id.data;
-        
+    vv = ngx_http_get_indexed_variable(r, ngx_http_idgen_request_id_index);
+
+    valid = (vv != NULL && !vv->not_found && vv->len == 32);
+
+    if (valid) {
+        p = buf;
+
         for (i = 0; i < 32; i += 2) {
-            *p++ = (ngx_hextoi(&vv->data[i], 2) & 0xff);
+            byte = ngx_hextoi(&vv->data[i], 2);
+
+            if (byte == NGX_ERROR) {
+                valid = 0;
+                break;
+            }
+
+            *p++ = (u_char) byte;
         }
+    }
+
+    ctx->request_id.data = ngx_pcalloc(r->pool, 16);
+    if (ctx->request_id.data == NULL) {
+        return NGX_ERROR;
+    }
+
+    ctx->request_id.len = 16;
+
+    if (valid) {
+        ngx_memcpy(ctx->request_id.data, buf, 16);
+
+    } else {
+        /*
+         * Осознанное поведение по дизайну (см. README, "Отсутствие
+         * request_id"): если request_id недоступен, имеет неверную
+         * длину или не является корректной hex-строкой, буфер,
+         * уже занулённый ngx_pcalloc, остаётся нулевым. Все
+         * идентификаторы в этом случае детерминированы и совпадают;
+         * штатная конфигурация nginx (>= 1.11.0) такую ветку
+         * не активирует.
+         */
     }
 
     ctx->request_id_set = 1;
@@ -287,20 +267,10 @@ ngx_http_idgen_get_request_id(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 static ngx_int_t
 ngx_http_idgen_generate_ulid(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 {
-    ngx_http_idgen_conf_t  *conf;
-    uint64_t                timestamp;
-    ngx_time_t             *tp;
+    uint64_t  timestamp;
 
-    conf = ngx_http_get_module_loc_conf(r, ngx_http_idgen_module);
-
-    /* Получаем временную метку в зависимости от настроек */
-    if (conf->timestamp_source == NGX_HTTP_IDGEN_TIMESTAMP_MSEC) {
-        tp = ngx_timeofday();
-        timestamp = (uint64_t) tp->sec * 1000 + tp->msec;
-    } else {
-        /* По умолчанию: время соединения на основе времени начала запроса */
-        timestamp = (uint64_t) r->start_sec * 1000 + r->start_msec;
-    }
+    /* Временная метка - начало обработки запроса */
+    timestamp = (uint64_t) r->start_sec * 1000 + r->start_msec;
 
     /* Получаем случайные данные из request_id */
     if (ngx_http_idgen_get_request_id(r, ctx) != NGX_OK) {
@@ -312,10 +282,7 @@ ngx_http_idgen_generate_ulid(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
         return NGX_ERROR;
     }
 
-    if (ngx_http_idgen_encode_ulid(ctx->ulid, timestamp, ctx->request_id.data)
-        != NGX_OK) {
-        return NGX_ERROR;
-    }
+    ngx_http_idgen_encode_ulid(ctx->ulid, timestamp, ctx->request_id.data);
 
     ctx->ulid[NGX_HTTP_IDGEN_ULID_LEN] = '\0';
     return NGX_OK;
@@ -325,7 +292,7 @@ ngx_http_idgen_generate_ulid(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 static ngx_int_t
 ngx_http_idgen_generate_uuidv4(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 {
-    u_char  *uuid_data;
+    u_char  uuid_data[16];
 
     /* Получаем случайные данные из request_id */
     if (ngx_http_idgen_get_request_id(r, ctx) != NGX_OK) {
@@ -337,15 +304,9 @@ ngx_http_idgen_generate_uuidv4(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
         return NGX_ERROR;
     }
 
-    uuid_data = ngx_pnalloc(r->pool, 16);
-    if (uuid_data == NULL) {
-        return NGX_ERROR;
-    }
-
     /* Копируем данные request_id */
-    ngx_memcpy(uuid_data, ctx->request_id.data, 
-               ctx->request_id.len > 16 ? 16 : ctx->request_id.len);
-    
+    ngx_memcpy(uuid_data, ctx->request_id.data, 16);
+
     /* Устанавливаем версию UUIDv4 (4) и вариант */
     uuid_data[6] = (uuid_data[6] & 0x0f) | 0x40;  /* Версия 4 */
     uuid_data[8] = (uuid_data[8] & 0x3f) | 0x80;  /* Вариант 10xx */
@@ -360,24 +321,11 @@ ngx_http_idgen_generate_uuidv4(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 static ngx_int_t
 ngx_http_idgen_generate_uuidv7(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
 {
-    ngx_http_idgen_conf_t  *conf;
-    u_char                 *uuid_data;
-    uint64_t                timestamp;
-    ngx_time_t             *tp;
-    uint64_t                timestamp_ms;
+    u_char    uuid_data[16];
+    uint64_t  timestamp;
 
-    conf = ngx_http_get_module_loc_conf(r, ngx_http_idgen_module);
-
-    /* Получаем временную метку в миллисекундах */
-    if (conf->timestamp_source == NGX_HTTP_IDGEN_TIMESTAMP_MSEC) {
-        tp = ngx_timeofday();
-        timestamp = (uint64_t) tp->sec * 1000 + tp->msec;
-    } else {
-        /* По умолчанию: время соединения на основе времени начала запроса */
-        timestamp = (uint64_t) r->start_sec * 1000 + r->start_msec;
-    }
-    
-    timestamp_ms = timestamp;
+    /* Временная метка - начало обработки запроса */
+    timestamp = (uint64_t) r->start_sec * 1000 + r->start_msec;
 
     /* Получаем случайные данные из request_id */
     if (ngx_http_idgen_get_request_id(r, ctx) != NGX_OK) {
@@ -389,26 +337,20 @@ ngx_http_idgen_generate_uuidv7(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
         return NGX_ERROR;
     }
 
-    uuid_data = ngx_pnalloc(r->pool, 16);
-    if (uuid_data == NULL) {
-        return NGX_ERROR;
-    }
-
     /* Копируем данные request_id для случайной части */
-    ngx_memcpy(uuid_data, ctx->request_id.data, 
-               ctx->request_id.len > 16 ? 16 : ctx->request_id.len);
+    ngx_memcpy(uuid_data, ctx->request_id.data, 16);
 
     /* 
      * Устанавливаем временную метку в первых 6 байтах (48 бит)
      * Согласно RFC 9562 для UUIDv7:
      * - Байты 0-5: 48-битная временная метка в миллисекундах (big-endian)
      */
-    uuid_data[0] = (timestamp_ms >> 40) & 0xff;
-    uuid_data[1] = (timestamp_ms >> 32) & 0xff;
-    uuid_data[2] = (timestamp_ms >> 24) & 0xff;
-    uuid_data[3] = (timestamp_ms >> 16) & 0xff;
-    uuid_data[4] = (timestamp_ms >> 8) & 0xff;
-    uuid_data[5] = timestamp_ms & 0xff;
+    uuid_data[0] = (timestamp >> 40) & 0xff;
+    uuid_data[1] = (timestamp >> 32) & 0xff;
+    uuid_data[2] = (timestamp >> 24) & 0xff;
+    uuid_data[3] = (timestamp >> 16) & 0xff;
+    uuid_data[4] = (timestamp >> 8) & 0xff;
+    uuid_data[5] = timestamp & 0xff;
 
     /* Устанавливаем версию UUIDv7 (7) и вариант */
     uuid_data[6] = (uuid_data[6] & 0x0f) | 0x70;  /* Версия 7 */
@@ -425,22 +367,29 @@ ngx_http_idgen_generate_uuidv7(ngx_http_request_t *r, ngx_http_idgen_ctx_t *ctx)
  * - Первые 10 символов: base32 закодированная временная метка (48 бит)
  * - Последние 16 символов: base32 закодированные случайные данные (80 бит)
  */
-static ngx_int_t
-ngx_http_idgen_encode_ulid(u_char *ulid, uint64_t timestamp, u_char *random_data_16bytes)
+/*
+ * Кодирование ULID:
+ * - Первые 10 символов: base32 закодированная временная метка (48 бит)
+ * - Последние 16 символов: base32 закодированные случайные данные (80 бит)
+ */
+static void
+ngx_http_idgen_encode_ulid(u_char *ulid, uint64_t timestamp, u_char *random_data)
 {
-    static const char base32_chars[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    uint64_t ts = timestamp;
-    int i;
+    static const u_char  base32_chars[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const u_char        *r = random_data;
+    uint64_t             ts = timestamp;
+    int                  i;
 
-    // Кодируем временную метку (48 бит) → 10 символов
+    /* Кодируем временную метку (48 бит) - 10 символов */
     for (i = 9; i >= 0; i--) {
         ulid[i] = base32_chars[ts & 0x1f];
         ts >>= 5;
     }
 
-    // Кодируем 10 байт случайности (80 бит) в 16 символов base32
-    // random_data_16bytes используется как источник, берем первые 10 байт
-    const u_char *r = random_data_16bytes;
+    /*
+     * Кодируем первые 10 байт случайности (80 бит)
+     * в 16 символов base32
+     */
     ulid[10 + 0] = base32_chars[(r[0] >> 3) & 0x1f];
     ulid[10 + 1] = base32_chars[((r[0] & 0x07) << 2) | ((r[1] >> 6) & 0x03)];
     ulid[10 + 2] = base32_chars[(r[1] >> 1) & 0x1f];
@@ -457,8 +406,6 @@ ngx_http_idgen_encode_ulid(u_char *ulid, uint64_t timestamp, u_char *random_data
     ulid[10 +13] = base32_chars[(r[8] >> 2) & 0x1f];
     ulid[10 +14] = base32_chars[((r[8] & 0x03) << 3) | ((r[9] >> 5) & 0x07)];
     ulid[10 +15] = base32_chars[r[9] & 0x1f];
-
-    return NGX_OK;
 }
 
 /*
